@@ -15,7 +15,7 @@ license = {text = "MIT"}
 dependencies = [
     "requests>=2.25.0",
     "beautifulsoup4>=4.9.0",
-    "python-telegram-bot>=13.0.0",
+    "python-telegram-bot>=13.0,<14",  # v20+ removed Updater(token) / job_queue API used in main.py
     "python-dotenv>=0.19.0",
     "dotenv>=0.9.9",
 ]
