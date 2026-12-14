@@ -9,16 +9,11 @@ services:
         - UID=1000
     container_name: gold-price-bot
     restart: always
+    # Secrets/config come in as environment variables only (no .env file inside the container)
     env_file:
       - .env
-    volumes:
-      - ./.env:/home/appuser/.env
     # For improved security
     security_opt:
       - no-new-privileges:true
-    # Healthcheck to ensure the application is running properly
-    healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys; sys.exit(0 if os.path.exists('/home/appuser/.env') else 1)"]
-      interval: 1m
-      timeout: 10s
-      retries: 3
+    # No healthcheck: the bot runs as PID 1, so if it crashes the container exits
+    # and `restart: always` brings it back.

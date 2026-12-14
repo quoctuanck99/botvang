@@ -50,7 +50,7 @@ RUN uv sync
 
 # Copy the application code
 COPY --chown=appuser:appuser main.py .
-COPY --chown=appuser:appuser .env .
+# Secrets are NOT baked into the image: pass them at runtime (docker-compose env_file: .env)
 
 # Command to run the application
 CMD ["python", "main.py"]
