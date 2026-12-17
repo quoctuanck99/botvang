@@ -1,11 +1,14 @@
 # Gold Price Tracking Telegram Bot
 
-A Telegram bot that tracks the gold price at Bao Tin Manh Hai (Bảo Tín Mạnh Hải) and posts an update to a Telegram channel when the price changes.
+A Telegram bot that tracks gold prices at Bao Tin Manh Hai (Bảo Tín Mạnh Hải), PNJ and DOJI and posts an update to a Telegram channel when any of them changes.
 
 ## Features
 
-- Fetches the Kim Gia Bảo 24K buy/sell price from Bao Tin Manh Hai's own price API (`baotinmanhhai.vn/api/graphql`), with the homepage price cards as a fallback
-- Posts a message to a Telegram channel whenever the price changes
+- **Bao Tin Manh Hai**: Kim Gia Bảo 24K, from the site's own price API (`baotinmanhhai.vn/api/graphql`), with the homepage price cards as a fallback
+- **PNJ**: "PNJ" gold at the Hà Nội location, from the API behind [giavang.pnj.com.vn](https://giavang.pnj.com.vn/) (`edge-cf-api.pnj.io/ecom-frontend/v3/get-gold-price`)
+- **DOJI**: NHẪN TRÒN 9999 HƯNG THỊNH VƯỢNG, from the API behind [banggia.doji.vn/gold-price](https://banggia.doji.vn/gold-price) (`/api/TablePrice/GetTablePrice`; the response is AES-encrypted with a key taken from the site's JS bundle, so it may need updating if DOJI rotates it)
+- All prices are normalized to VND/chỉ
+- Posts one combined message to a Telegram channel whenever any source's price changes (changed sources are marked 🔄; a source that fails to load is shown as unavailable)
 - Configurable check interval
 - Docker support for easy deployment
 
@@ -56,7 +59,7 @@ Requires Python 3 (the Docker image uses 3.11) and [uv](https://docs.astral.sh/u
 
 ## Project Structure
 
-- `main.py`: Main bot code (price scraper + Telegram job)
+- `main.py`: Main bot code (price scrapers + Telegram job)
 - `Dockerfile`: Docker configuration
 - `docker-compose.yml`: Docker Compose configuration
 - `.env`: Environment variables (do not commit to source control)

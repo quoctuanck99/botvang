@@ -194,6 +194,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
+    { name = "cryptography" },
     { name = "dotenv" },
     { name = "python-dotenv", version = "0.21.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.8'" },
     { name = "python-dotenv", version = "1.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.8.*'" },
@@ -219,6 +220,7 @@ dev = [
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.9.0" },
     { name = "black", marker = "extra == 'dev'", specifier = ">=21.5b2" },
+    { name = "cryptography", specifier = ">=44.0.3" },
     { name = "dotenv", specifier = ">=0.9.9" },
     { name = "flake8", marker = "extra == 'dev'", specifier = ">=3.9.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=6.0.0" },

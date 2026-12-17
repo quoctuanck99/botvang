@@ -1,6 +1,10 @@
+import base64
+import json
 import logging
 
 import requests
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from bs4 import BeautifulSoup
 from telegram.ext import Updater
 from datetime import datetime
@@ -20,11 +24,10 @@ TELEGRAM_CHANNEL_ID = os.environ.get('TELEGRAM_CHANNEL_ID')
 
 INTERVAL = int(os.environ.get("INTERVAL", 3600))
 
-SOURCE_NAME = 'Bao Tin Manh Hai'
-SOURCE_URL = "https://baotinmanhhai.vn"
+BTMH_URL = "https://baotinmanhhai.vn"
 
-# Last price sent, to detect changes
-previous_price = None
+# Last prices sent ({source name: price dict}), to detect changes
+previous_prices = {}
 
 REQUEST_TIMEOUT = 20  # seconds
 HTTP_HEADERS = {
@@ -41,6 +44,19 @@ BTMH_GOLD_RATES_QUERY = "query { goldRates { items { code name buy_price sell_pr
 # Product to report (matched by code from the API, or by name from the HTML fallback).
 BTMH_PRODUCT_CODE = "KGB"
 BTMH_PRODUCT_NAME = "Kim Gia Bảo 24K"
+
+# PNJ: giavang.pnj.com.vn loads its board from this JSON API (prices in thousand VND per lượng).
+PNJ_URL = "https://giavang.pnj.com.vn"
+PNJ_API_URL = "https://edge-cf-api.pnj.io/ecom-frontend/v3/get-gold-price"
+PNJ_LOCATION = "Hà Nội"
+PNJ_PRODUCT_NAME = "PNJ"
+
+# DOJI: banggia.doji.vn loads its board from this API (prices in thousand VND per chỉ). The
+# payload is base64(IV[16] + AES-256-CBC ciphertext) with a key hard-coded in the site's JS bundle.
+DOJI_URL = "https://banggia.doji.vn/gold-price"
+DOJI_API_URL = "https://banggia.doji.vn/api/TablePrice/GetTablePrice"
+DOJI_AES_KEY = bytes.fromhex("7a4b8c3d1e9f2a5b6c0d4e8f3a7b1c5d9e2f6a0b4c8d3e7f1a5b9c2d6e0f4a8b")
+DOJI_PRODUCT_NAME = "NHẪN TRÒN 9999 HƯNG THỊNH VƯỢNG"
 
 
 def _to_int(value):
@@ -118,14 +134,22 @@ def _btmh_items_from_html(url):
     return list(items.values())
 
 
-def scrape_gold_price():
-    """Return {'type', 'buy_price', 'sell_price'} (prices formatted) or None on failure."""
+def _price_result(name, buy_price, sell_price):
+    return {
+        'type': name,
+        'buy_price': format_price(buy_price),
+        'sell_price': format_price(sell_price),
+    }
+
+
+def scrape_btmh_price():
+    """Return {'type', 'buy_price', 'sell_price'} (VND/chỉ, formatted) or None on failure."""
     try:
         items = _btmh_items_from_api()
     except Exception as e:
         logger.warning("BTMH: GraphQL price API failed (%s); falling back to homepage HTML", e)
         try:
-            items = _btmh_items_from_html(SOURCE_URL)
+            items = _btmh_items_from_html(BTMH_URL)
         except Exception:
             logger.exception("BTMH: HTML fallback failed too - site/API structure may have changed")
             return None
@@ -134,39 +158,108 @@ def scrape_gold_price():
     if not item:
         logger.error("BTMH: none of %d products has valid buy/sell prices", len(items))
         return None
-    return {
-        'type': item['name'],
-        'buy_price': format_price(item['buy_price']),
-        'sell_price': format_price(item['sell_price']),
-    }
+    return _price_result(item['name'], item['buy_price'], item['sell_price'])
 
 
-def format_update_message(price, now=None):
+def scrape_pnj_price():
+    """PNJ gold at the Hà Nội location, converted from thousand VND/lượng to VND/chỉ."""
+    try:
+        response = requests.get(PNJ_API_URL, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        locations = response.json()['locations']
+        location = next(loc for loc in locations if loc['name'].strip() == PNJ_LOCATION)
+        item = next(g for g in location['gold_type'] if g['name'].strip() == PNJ_PRODUCT_NAME)
+        # 1 lượng = 10 chỉ, so thousand VND/lượng * 1000 / 10 = VND/chỉ
+        buy_price = _to_int(item['gia_mua']) * 100
+        sell_price = _to_int(item['gia_ban']) * 100
+    except StopIteration:
+        logger.error("PNJ: product %r at %r not found in price API", PNJ_PRODUCT_NAME, PNJ_LOCATION)
+        return None
+    except Exception:
+        logger.exception("PNJ: failed to fetch/parse price API - structure may have changed")
+        return None
+    if not (_is_valid_price(buy_price) and _is_valid_price(sell_price)):
+        logger.error("PNJ: invalid prices buy=%r sell=%r", buy_price, sell_price)
+        return None
+    return _price_result(f"{PNJ_PRODUCT_NAME} ({PNJ_LOCATION})", buy_price, sell_price)
+
+
+def _doji_decrypt(data):
+    raw = base64.b64decode(data)
+    decryptor = Cipher(algorithms.AES(DOJI_AES_KEY), modes.CBC(raw[:16])).decryptor()
+    padded = decryptor.update(raw[16:]) + decryptor.finalize()
+    unpadder = padding.PKCS7(algorithms.AES.block_size).unpadder()
+    return json.loads(unpadder.update(padded) + unpadder.finalize())
+
+
+def scrape_doji_price():
+    """DOJI product price, converted from thousand VND/chỉ to VND/chỉ."""
+    try:
+        response = requests.get(DOJI_API_URL, headers=HTTP_HEADERS, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get('status'):
+            raise ValueError(f"API returned status={payload.get('status')!r}")
+        items = _doji_decrypt(payload['data'])
+        item = next(i for i in items if (i.get('materialName') or '').strip() == DOJI_PRODUCT_NAME)
+        buy_price = round(float(item['priceDojiBuyIn']) * 1000)
+        sell_price = round(float(item['priceDojiSellOut']) * 1000)
+    except StopIteration:
+        logger.error("DOJI: product %r not found in price API", DOJI_PRODUCT_NAME)
+        return None
+    except Exception:
+        logger.exception("DOJI: failed to fetch/decrypt price API - site/key may have changed")
+        return None
+    if not (_is_valid_price(buy_price) and _is_valid_price(sell_price)):
+        logger.error("DOJI: invalid prices buy=%r sell=%r", buy_price, sell_price)
+        return None
+    return _price_result(DOJI_PRODUCT_NAME, buy_price, sell_price)
+
+
+# (name, website, scraper) - all scrapers return prices in VND/chỉ
+SOURCES = [
+    ('Bao Tin Manh Hai', BTMH_URL, scrape_btmh_price),
+    ('PNJ', PNJ_URL, scrape_pnj_price),
+    ('DOJI', DOJI_URL, scrape_doji_price),
+]
+
+
+def format_update_message(prices, changed, now=None):
+    """prices: {source name: price dict or None}; changed: names whose price changed."""
     now = now or datetime.now()
-    return (
-        f"📊 *{SOURCE_NAME} Price Update* 📊\n"
-        f"Type: {price['type']}\n"
-        f"Buy Price: {price['buy_price']} VND\n"
-        f"Sell Price: {price['sell_price']} VND\n"
-        f"Website: {SOURCE_URL}\n"
-        f"\n"
-        f"Updated: {now.strftime('%Y-%m-%d %H:%M:%S')}"
-    )
+    lines = ["📊 *Gold Price Update* 📊", ""]
+    for name, url, _ in SOURCES:
+        price = prices.get(name)
+        marker = "🔄 " if name in changed else ""
+        if price is None:
+            lines.append(f"⚠️ *{name}*: price unavailable")
+        else:
+            lines += [
+                f"{marker}*{name}* - {price['type']}",
+                f"Buy: {price['buy_price']} | Sell: {price['sell_price']}",
+            ]
+        lines += [url, ""]
+    lines += ["Unit: VND/chỉ", f"Updated: {now.strftime('%Y-%m-%d %H:%M:%S')}"]
+    return "\n".join(lines)
 
 
 def check_and_send_updates(context):
-    global previous_price
-    price = scrape_gold_price()
-    if price is None or price == previous_price:
-        return  # scrape failure (already logged) or no change
+    prices = {name: scraper() for name, _, scraper in SOURCES}
+    changed = [
+        name for name, price in prices.items()
+        if price is not None and price != previous_prices.get(name)
+    ]
+    if not changed:
+        return  # no change (scrape failures are already logged)
 
     context.bot.send_message(
         chat_id=TELEGRAM_CHANNEL_ID,
-        text=format_update_message(price),
+        text=format_update_message(prices, changed),
         parse_mode='Markdown'
     )
-    # Only remember the price once it was actually sent, so a failed send is retried next run
-    previous_price = price
+    # Only remember prices once they were actually sent, so a failed send is retried next run
+    for name in changed:
+        previous_prices[name] = prices[name]
 
 
 def main():
